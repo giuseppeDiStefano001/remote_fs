@@ -1,6 +1,6 @@
 # remote-fs
 
-Remote File System in RUST 
+Remote File System in Rust
 
 ## Struttura
 
