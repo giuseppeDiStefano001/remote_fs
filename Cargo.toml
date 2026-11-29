@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rfs-core",
+    "crates/rfs-fuse",
+    "crates/rfs-server",
+]
