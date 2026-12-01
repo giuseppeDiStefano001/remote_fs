@@ -1,0 +1,29 @@
+openapi: 3.0.3
+info:
+  title: remote-fs API
+  version: 0.1.0
+paths:
+  /list/{path}:
+    get:
+      summary: Elenco di una cartella
+      parameters:
+        - { name: path, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Elenco
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Entry" }
+        "404": { description: Non trovata }
+components:
+  schemas:
+    Entry:
+      type: object
+      required: [name, kind, size, mtime]
+      properties:
+        name: { type: string }
+        kind: { type: string, enum: [file, dir] }
+        size: { type: integer, format: int64 }
+        mtime: { type: integer, format: int64 }
