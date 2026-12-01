@@ -2,28 +2,165 @@ openapi: 3.0.3
 info:
   title: remote-fs API
   version: 0.1.0
+  description: >
+    API REST senza stato del server remote-fs. Tutti i percorsi sono relativi
+    alla radice del server, senza "/" iniziale e senza "..".
+servers:
+  - url: http://127.0.0.1:3000
+
 paths:
-  /list/{path}:
+  /list:
     get:
-      summary: Elenco di una cartella
-      parameters:
-        - { name: path, in: path, required: true, schema: { type: string } }
+      summary: Elenco della cartella radice
       responses:
         "200":
-          description: Elenco
+          description: Elenco delle voci
           content:
             application/json:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/Entry" }
-        "404": { description: Non trovata }
+  /list/{path}:
+    get:
+      summary: Elenco di una cartella
+      parameters:
+        - $ref: "#/components/parameters/Path"
+      responses:
+        "200":
+          description: Elenco delle voci
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Entry" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /stat:
+    get:
+      summary: Metadati della radice
+      responses:
+        "200":
+          description: Metadati
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Entry" }
+  /stat/{path}:
+    get:
+      summary: Metadati di un file o di una cartella
+      parameters:
+        - $ref: "#/components/parameters/Path"
+      responses:
+        "200":
+          description: Metadati
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Entry" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /files/{path}:
+    get:
+      summary: Contenuto di un file (intero o a pezzi con Range)
+      parameters:
+        - $ref: "#/components/parameters/Path"
+        - name: Range
+          in: header
+          required: false
+          description: "Intervallo di byte inclusi, per esempio bytes=0-1023 oppure bytes=1024-"
+          schema: { type: string }
+      responses:
+        "200":
+          description: Contenuto intero
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "206":
+          description: Contenuto parziale (con header Content-Range)
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "416":
+          description: Intervallo non soddisfacibile (offset oltre la fine del file)
+    put:
+      summary: Crea o sostituisce un file (scrittura atomica)
+      parameters:
+        - $ref: "#/components/parameters/Path"
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "201": { description: File creato }
+        "204": { description: File sostituito }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404":
+          description: La cartella padre non esiste
+    delete:
+      summary: Cancella un file o una cartella vuota
+      parameters:
+        - $ref: "#/components/parameters/Path"
+      responses:
+        "204": { description: Cancellato }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: La cartella non è vuota
+
+  /mkdir/{path}:
+    post:
+      summary: Crea una cartella
+      parameters:
+        - $ref: "#/components/parameters/Path"
+      responses:
+        "201": { description: Cartella creata }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404":
+          description: La cartella padre non esiste
+        "409":
+          description: Esiste già
+
+  /rename:
+    post:
+      summary: Rinomina o sposta un file o una cartella
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RenameRequest" }
+      responses:
+        "204": { description: Rinominato }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
 components:
+  parameters:
+    Path:
+      name: path
+      in: path
+      required: true
+      description: Percorso relativo alla radice, può contenere "/" (per esempio docs/note.txt)
+      schema: { type: string }
+  responses:
+    BadRequest:
+      description: Percorso non valido (per esempio contiene "..")
+    NotFound:
+      description: Non trovato
   schemas:
     Entry:
       type: object
       required: [name, kind, size, mtime]
       properties:
-        name: { type: string }
+        name: { type: string, example: hello.txt }
         kind: { type: string, enum: [file, dir] }
-        size: { type: integer, format: int64 }
-        mtime: { type: integer, format: int64 }
+        size: { type: integer, format: int64, description: Dimensione in byte, example: 18 }
+        mtime: { type: integer, format: int64, description: Data di modifica in secondi dal 1970, example: 1795968069 }
+    RenameRequest:
+      type: object
+      required: [from, to]
+      properties:
+        from: { type: string, example: nuovo.txt }
+        to: { type: string, example: cartella/rinominato.txt }
