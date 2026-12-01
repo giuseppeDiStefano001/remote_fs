@@ -1,3 +1,4 @@
+mod client;
 mod inode;
 
 fn main() {

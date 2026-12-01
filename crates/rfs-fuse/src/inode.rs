@@ -2,32 +2,31 @@ use std::collections::HashMap;
 
 pub const ROOT_INO: u64 = 1;
 
-pub struct InodeTable{
+pub struct InodeTable {
     by_ino: HashMap<u64, String>,
     by_path: HashMap<String, u64>,
     next: u64,
 }
 
-impl InodeTable{
-
-    pub fn new() -> Self{
-        let mut t = Self{
+impl InodeTable {
+    pub fn new() -> Self {
+        let mut t = Self {
             by_ino: HashMap::new(),
             by_path: HashMap::new(),
-            next: ROOT_INO +1 ,
+            next: ROOT_INO + 1,
         };
         t.by_ino.insert(ROOT_INO, String::new());
         t.by_path.insert(String::new(), ROOT_INO);
         t
     }
 
-    pub fn path(&self, ino: u64) -> Option<&str>{
+    pub fn path(&self, ino: u64) -> Option<&str> {
         self.by_ino.get(&ino).map(|s| s.as_str())
     }
 
-    pub fn ino(&mut self, path: String) -> u64{
-        if let Some(&ino) = self.by_path.get(&path){
-            return ino
+    pub fn ino(&mut self, path: String) -> u64 {
+        if let Some(&ino) = self.by_path.get(&path) {
+            return ino;
         }
         let ino = self.next;
         self.next += 1;
@@ -41,10 +40,10 @@ impl InodeTable{
             return;
         }
         let under = format!("{path}/");
-        let gone : Vec<(String, u64)> = self
+        let gone: Vec<(String, u64)> = self
             .by_path
             .iter()
-            .filter(|(p, _)|p.as_str() == path || p.starts_with(&under))
+            .filter(|(p, _)| p.as_str() == path || p.starts_with(&under))
             .map(|(p, i)| (p.clone(), *i))
             .collect();
         for (path, ino) in gone {
@@ -53,10 +52,11 @@ impl InodeTable{
         }
     }
 
-    pub fn rename_path(&mut self, old_path: &str, new_path: &str){
+    pub fn rename_path(&mut self, old_path: &str, new_path: &str) {
         self.remove_path(new_path);
         let under = format!("{old_path}/");
-        let moved: Vec<(String, u64)> = self.by_path
+        let moved: Vec<(String, u64)> = self
+            .by_path
             .iter()
             .filter(|(p, _)| p.as_str() == old_path || p.starts_with(&under))
             .map(|(p, i)| (p.clone(), *i))
@@ -71,16 +71,17 @@ impl InodeTable{
 }
 
 #[cfg(test)]
-mod tests{
+mod tests {
     use super::*;
 
     #[test]
-    fn root_exists(){
+    fn root_exists() {
         let t = InodeTable::new();
         assert_eq!(t.path(ROOT_INO), Some(""));
     }
 
-    #[test] fn same_path_same_inode() {
+    #[test]
+    fn same_path_same_inode() {
         let mut t = InodeTable::new();
         let a = t.ino("docs/note.txt".to_string());
         let b = t.ino("docs/note.txt".to_string());
@@ -88,6 +89,4 @@ mod tests{
         assert_eq!(t.path(a), Some("docs/note.txt"));
         assert_ne!(a, ROOT_INO);
     }
-
-
 }
