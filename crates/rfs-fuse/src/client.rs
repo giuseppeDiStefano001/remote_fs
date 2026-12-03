@@ -1,8 +1,9 @@
 use std::fs::Metadata;
 use std::time::UNIX_EPOCH;
-use reqwest::blocking::Client;
 use reqwest::StatusCode;
+use reqwest::blocking::{Client, Response};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -59,38 +60,141 @@ impl Entry {
     }
 }
 
-pub struct APIClient{
+fn enc(path: &str) -> String {
+    path.trim_matches('/')
+        .split('/')
+        .map(|seg| {
+            seg.bytes()
+                .map(|b| match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                        (b as char).to_string()
+                    }
+                    _ => format!("%{b:02X}"),
+                })
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn errno_of(status: StatusCode) -> libc::c_int {
+    match status {
+        StatusCode::NOT_FOUND => libc::ENOENT,
+        StatusCode::BAD_REQUEST => libc::EINVAL,
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => libc::EACCES,
+        StatusCode::CONFLICT => libc::EEXIST,
+        StatusCode::RANGE_NOT_SATISFIABLE => libc::ERANGE,
+        _ => libc::EIO,
+    }
+}
+
+fn check(response: Response) -> Result<Response, libc::c_int> {
+    if response.status().is_success() {
+        Ok(response)
+    } else {
+        Err(errno_of(response.status()))
+    }
+}
+
+pub struct APIClient {
     base_url: String,
     http_server: Client,
 }
 
 impl APIClient {
-
-    pub fn new(base_url: &str) -> Self{
-        Self{
+    pub fn new(base_url: &str) -> Self {
+        let http_server = Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(600))
+            .build()
+            .expect("Impossible to create a ClientHttp");
+        Self {
             base_url: base_url.trim_end_matches('/').to_string(),
-            http_server: Client::new(),
+            http_server,
         }
     }
+
+    fn url(&self, kind: &str, path: &str) -> String {
+        let p = enc(path);
+        if p.is_empty() {
+            format!("{}/{}", self.base_url, kind)
+        } else {
+            format!("{}/{}/{}", self.base_url, kind, p)
+        }
+    }
+
 
     pub fn list(&self, path: &str) -> Result<Vec<Entry>, libc::c_int> {
-        let url = if path.is_empty(){
-            format!("{}/list", self.base_url)
-        } else {
-            format!("{}/list/{}", self.base_url, path)
-        };
-        let response = self.http_server.get(&url).send().map_err(|_| libc::EIO)?;
-
-        match response.status() {
-            StatusCode::OK => response.json::<Vec<Entry>>().map_err(|_| libc::EIO),
-            StatusCode::NOT_FOUND => Err(libc::ENOENT),
-            StatusCode::BAD_REQUEST => Err(libc::EINVAL),
-            _ => Err(libc::EIO),
-        }
+        let response = self
+            .http_server
+            .get(self.url("list", path))
+            .send()
+            .map_err(|_|libc::EIO)?;
+        check(response)?.json::<Vec<Entry>>().map_err(|_| libc::EIO)
     }
 
+    pub fn stat(&self, path: &str) -> Result<Entry, libc::c_int> {
+        let response = self
+            .http_server
+            .get(self.url("stat", path))
+            .send()
+            .map_err(|_| libc::EIO)?;
+        check(response)?.json::<Entry>().map_err(|_| libc::EIO)
+    }
+    pub fn read_range(&self, path: &str, offset: u64, len: u32) -> Result<Vec<u8>, libc::c_int> {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let end = offset.saturating_add(u64::from(len) - 1);
+        let response = self
+            .http_server
+            .get(self.url("files", path))
+            .header(reqwest::header::RANGE, format!("bytes={offset}-{end}"))
+            .send()
+            .map_err(|_| libc::EIO)?;
+
+        match response.status() {
+            StatusCode::RANGE_NOT_SATISFIABLE => Ok(Vec::new()),
+            StatusCode::PARTIAL_CONTENT => Ok(response.bytes().map_err(|_| libc::EIO)?.to_vec()),
+            _ => {
+                let all = check(response)?.bytes().map_err(|_| libc::EIO)?;
+                let start = (offset as usize).min(all.len());
+                let stop = start.saturating_add(len as usize).min(all.len());
+                Ok(all[start..stop].to_vec())
+            }
+        }
+    }
+    pub fn read_all(&self, path: &str) -> Result<Vec<u8>, libc::c_int> {
+        todo!()
+    }
+    pub fn put(&self, path: &str, data: &[u8]) -> Result<(), libc::c_int> {
+        todo!()
+    }
+    pub fn delete(&self, path: &str) -> Result<(), libc::c_int> {
+        todo!()
+    }
+    pub fn mkdir(&self, path: &str) -> Result<(), libc::c_int> {
+        todo!()
+    }
+    pub fn rename(&self, from: &str, to: &str) -> Result<(), libc::c_int> {
+        todo!()
+    }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
 
+    #[test]
+    fn encodes_segments() {
+        assert_eq!(enc(""), "");
+        assert_eq!(enc("/a b/c#d"), "a%20b/c%23d");
+        assert_eq!(enc("città/è.txt"), "citt%C3%A0/%C3%A8.txt");
+    }
 
-
+    #[test]
+    fn maps_status_codes() {
+        assert_eq!(errno_of(StatusCode::NOT_FOUND), libc::ENOENT);
+        assert_eq!(errno_of(StatusCode::CONFLICT), libc::EEXIST);
+    }
+}
