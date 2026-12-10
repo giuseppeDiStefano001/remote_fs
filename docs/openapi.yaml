@@ -3,11 +3,9 @@ info:
   title: remote-fs API
   version: 0.1.0
 paths:
-  /list/{path}:
+  /list:
     get:
-      summary: Elenco di una cartella
-      parameters:
-        - { name: path, in: path, required: true, schema: { type: string } }
+      summary: Elenco della root
       responses:
         "200":
           description: Elenco
@@ -16,8 +14,70 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/Entry" }
-        "404": { description: Non trovata }
+        "404": { description: Cartella non trovata }
+  /list/{path}:
+    get:
+      summary: Elenco di una cartella
+      parameters:
+        - $ref: "#/components/parameters/Path"
+      responses:
+        "200":
+          description: Elenco
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Entry" }
+        "400": { description: Percorso non valido }
+        "404": { description: Cartella non trovata }
+  /files/{path}:
+    parameters:
+      - $ref: "#/components/parameters/Path"
+    get:
+      summary: Legge un file
+      responses:
+        "200":
+          description: Contenuto del file
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "400": { description: Percorso non valido }
+        "404": { description: File non trovato }
+    put:
+      summary: Scrive un file
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "204": { description: File scritto }
+        "400": { description: Percorso o contenuto non valido }
+        "404": { description: Cartella genitore o file non trovato }
+        "409": { description: Il percorso è una cartella }
+    delete:
+      summary: Elimina un file o una cartella vuota
+      responses:
+        "204": { description: Elemento eliminato }
+        "400": { description: Percorso non valido }
+        "404": { description: Elemento non trovato }
+  /mkdir/{path}:
+    post:
+      summary: Crea una cartella
+      parameters:
+        - $ref: "#/components/parameters/Path"
+      responses:
+        "201": { description: Cartella creata }
+        "400": { description: Percorso non valido }
+        "404": { description: Cartella genitore non trovata }
+        "409": { description: La cartella esiste già }
 components:
+  parameters:
+    Path:
+      name: path
+      in: path
+      required: true
+      schema: { type: string }
   schemas:
     Entry:
       type: object
