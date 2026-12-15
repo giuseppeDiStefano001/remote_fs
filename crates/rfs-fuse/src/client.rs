@@ -119,8 +119,8 @@ pub struct APIClient {
 impl APIClient {
     pub fn new(base_url: &str) -> Self {
         let http_server = Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(600))
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(15))
             .build()
             .expect("Impossible to create a ClientHttp");
         Self {
@@ -144,17 +144,27 @@ impl APIClient {
             .http_server
             .get(self.url("list", path))
             .send()
-            .map_err(|_|libc::EIO)?;
-        check(response)?.json::<Vec<Entry>>().map_err(|_| libc::EIO)
+            .map_err(net_err)?;
+        check(response)?.json::<Vec<Entry>>().map_err(|e| {
+            eprintln!("remote-fs: JSON di /list non valido: {e}");
+            libc::EIO
+        })
     }
 
     pub fn stat(&self, path: &str) -> Result<Entry, libc::c_int> {
-        let response = self
-            .http_server
-            .get(self.url("stat", path))
-            .send()
-            .map_err(|_| libc::EIO)?;
-        check(response)?.json::<Entry>().map_err(|_| libc::EIO)
+        if path.is_empty() {
+            return Ok(Entry {
+                name: String::new(),
+                kind: EntryKind::Dir,
+                size: 0,
+                mtime: 0,
+            });
+        }
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        self.list(parent)?
+            .into_iter()
+            .find(|e| e.name == name)
+            .ok_or(libc::ENOENT)
     }
     pub fn read_range(&self, path: &str, offset: u64, len: u32) -> Result<Vec<u8>, libc::c_int> {
         if len == 0 {
@@ -211,6 +221,15 @@ mod tests {
     fn maps_status_codes() {
         assert_eq!(errno_of(StatusCode::NOT_FOUND), libc::ENOENT);
         assert_eq!(errno_of(StatusCode::CONFLICT), libc::EEXIST);
+    }
+
+    #[test]
+    fn maps_more_status_codes() {
+        assert_eq!(errno_of(StatusCode::PAYLOAD_TOO_LARGE), libc::EFBIG);
+        assert_eq!(errno_of(StatusCode::INSUFFICIENT_STORAGE), libc::ENOSPC);
+        assert_eq!(errno_of(StatusCode::GATEWAY_TIMEOUT), libc::ETIMEDOUT);
+        assert_eq!(errno_of(StatusCode::SERVICE_UNAVAILABLE), libc::EAGAIN);
+        assert_eq!(errno_of(StatusCode::INTERNAL_SERVER_ERROR), libc::EIO);
     }
 }
 
