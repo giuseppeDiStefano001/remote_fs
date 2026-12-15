@@ -4,7 +4,6 @@ use reqwest::StatusCode;
 use reqwest::blocking::{Client, Response};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use std::io::Read;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -95,7 +94,7 @@ fn errno_of(status: StatusCode) -> libc::c_int {
 }
 
 fn net_err(e: reqwest::Error) -> libc::c_int {
-    eprintln!("remote-fs: errore di rete: {e}");
+    eprintln!("remote-fs: Network error: {e}");
     if e.is_timeout() {
         libc::ETIMEDOUT
     } else {
