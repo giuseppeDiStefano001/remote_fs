@@ -190,4 +190,29 @@ impl Filesystem for RemoteFs {
         }
         reply.ok();
     }
+
+    fn open(&self, _req: &Request, ino: INodeNo, _flags: OpenFlags, _kill: bool, reply: ReplyOpen) {
+        let path = match self.path_of(ino) {
+            Ok(p) => p,
+            Err(e) => return reply.error(e),
+        };
+        match self.api.stat(&path) {
+            Ok(e) if e.is_dir() => reply.error(Errno::EISDIR),
+            Ok(_) => reply.opened(FileHandle(0), FopenFlags::empty()),
+            Err(e) => reply.error(Errno::from_i32(e)),
+        }
+    }
+
+    fn flush(&self, _req: &Request, _ino: INodeNo, _fh: FileHandle, _lo: LockOwner, reply: ReplyEmpty) {
+        reply.ok();
+    }
+
+    fn release(&self, _req: &Request, _ino: INodeNo, _fh: FileHandle, _flags: OpenFlags,
+               _lo: Option<LockOwner>, _flush: bool, reply: ReplyEmpty) {
+        reply.ok();
+    }
+
+
+
+
 }

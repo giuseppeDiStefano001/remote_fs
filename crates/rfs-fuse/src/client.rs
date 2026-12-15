@@ -4,6 +4,7 @@ use reqwest::StatusCode;
 use reqwest::blocking::{Client, Response};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
+use std::io::Read;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -84,7 +85,21 @@ fn errno_of(status: StatusCode) -> libc::c_int {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => libc::EACCES,
         StatusCode::CONFLICT => libc::EEXIST,
         StatusCode::RANGE_NOT_SATISFIABLE => libc::ERANGE,
+        StatusCode::PAYLOAD_TOO_LARGE => libc::EFBIG,
+        StatusCode::INSUFFICIENT_STORAGE => libc::ENOSPC,
+        StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED => libc::ENOSYS,
+        StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => libc::ETIMEDOUT,
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => libc::EAGAIN,
         _ => libc::EIO,
+    }
+}
+
+fn net_err(e: reqwest::Error) -> libc::c_int {
+    eprintln!("remote-fs: errore di rete: {e}");
+    if e.is_timeout() {
+        libc::ETIMEDOUT
+    } else {
+        libc::EIO
     }
 }
 
@@ -198,3 +213,7 @@ mod tests {
         assert_eq!(errno_of(StatusCode::CONFLICT), libc::EEXIST);
     }
 }
+
+
+
+
