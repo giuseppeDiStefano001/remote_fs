@@ -1,9 +1,68 @@
-use std::fs::Metadata;
+use std::fs::{File, Metadata};
 use std::time::UNIX_EPOCH;
 use reqwest::StatusCode;
 use reqwest::blocking::{Client, Response};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
+
+
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(600);
+
+#[derive(Serialize)]
+struct RenameRequest<'a> {
+    from: &'a str,
+    to: &'a str,
+}
+
+fn enc(path: &str) -> String {
+    path.trim_matches('/')
+        .split('/')
+        .map(|seg| {
+            seg.bytes()
+                .map(|b| match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                        (b as char).to_string()
+                    }
+                    _ => format!("%{b:02X}"),
+                })
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn errno_of(status: StatusCode) -> libc::c_int {
+    match status {
+        StatusCode::NOT_FOUND => libc::ENOENT,
+        StatusCode::BAD_REQUEST => libc::EINVAL,
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => libc::EACCES,
+        StatusCode::CONFLICT => libc::EEXIST,
+        StatusCode::RANGE_NOT_SATISFIABLE => libc::ERANGE,
+        StatusCode::PAYLOAD_TOO_LARGE => libc::EFBIG,
+        StatusCode::INSUFFICIENT_STORAGE => libc::ENOSPC,
+        StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED => libc::ENOSYS,
+        StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => libc::ETIMEDOUT,
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => libc::EAGAIN,
+        _ => libc::EIO,
+    }
+}
+
+fn net_err(e: reqwest::Error) -> libc::c_int {
+    eprintln!("remote-fs: Network error: {e}");
+    if e.is_timeout() {
+        libc::ETIMEDOUT
+    } else {
+        libc::EIO
+    }
+}
+
+fn check(response: Response) -> Result<Response, libc::c_int> {
+    if response.status().is_success() {
+        Ok(response)
+    } else {
+        Err(errno_of(response.status()))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -60,55 +119,6 @@ impl Entry {
     }
 }
 
-fn enc(path: &str) -> String {
-    path.trim_matches('/')
-        .split('/')
-        .map(|seg| {
-            seg.bytes()
-                .map(|b| match b {
-                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                        (b as char).to_string()
-                    }
-                    _ => format!("%{b:02X}"),
-                })
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-fn errno_of(status: StatusCode) -> libc::c_int {
-    match status {
-        StatusCode::NOT_FOUND => libc::ENOENT,
-        StatusCode::BAD_REQUEST => libc::EINVAL,
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => libc::EACCES,
-        StatusCode::CONFLICT => libc::EEXIST,
-        StatusCode::RANGE_NOT_SATISFIABLE => libc::ERANGE,
-        StatusCode::PAYLOAD_TOO_LARGE => libc::EFBIG,
-        StatusCode::INSUFFICIENT_STORAGE => libc::ENOSPC,
-        StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED => libc::ENOSYS,
-        StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => libc::ETIMEDOUT,
-        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => libc::EAGAIN,
-        _ => libc::EIO,
-    }
-}
-
-fn net_err(e: reqwest::Error) -> libc::c_int {
-    eprintln!("remote-fs: Network error: {e}");
-    if e.is_timeout() {
-        libc::ETIMEDOUT
-    } else {
-        libc::EIO
-    }
-}
-
-fn check(response: Response) -> Result<Response, libc::c_int> {
-    if response.status().is_success() {
-        Ok(response)
-    } else {
-        Err(errno_of(response.status()))
-    }
-}
 
 pub struct APIClient {
     base_url: String,
@@ -137,7 +147,6 @@ impl APIClient {
         }
     }
 
-
     pub fn list(&self, path: &str) -> Result<Vec<Entry>, libc::c_int> {
         let response = self
             .http_server
@@ -165,6 +174,18 @@ impl APIClient {
             .find(|e| e.name == name)
             .ok_or(libc::ENOENT)
     }
+
+    pub fn read_all(&self, path: &str, out: &mut File) -> Result<(), libc::c_int> {
+        let response = self
+            .http_server
+            .get(self.url("files", path))
+            .timeout(TRANSFER_TIMEOUT)
+            .send()
+            .map_err(net_err)?;
+        check(response)?.copy_to(out).map_err(net_err)?;
+        Ok(())
+    }
+    
     pub fn read_range(&self, path: &str, offset: u64, len: u32) -> Result<Vec<u8>, libc::c_int> {
         if len == 0 {
             return Ok(Vec::new());
@@ -188,20 +209,48 @@ impl APIClient {
             }
         }
     }
-    pub fn read_all(&self, path: &str) -> Result<Vec<u8>, libc::c_int> {
-        todo!()
-    }
-    pub fn put(&self, path: &str, data: &[u8]) -> Result<(), libc::c_int> {
-        todo!()
+
+    pub fn put(&self, path: &str, file: File) -> Result<(), libc::c_int> {
+        let response = self
+            .http_server
+            .put(self.url("files", path))
+            .timeout(TRANSFER_TIMEOUT)
+            .body(file)
+            .send()
+            .map_err(net_err)?;
+        // For PUT, 409 means the target is a directory.
+        if response.status() == StatusCode::CONFLICT {
+            return Err(libc::EISDIR);
+        }
+        check(response).map(drop)
     }
     pub fn delete(&self, path: &str) -> Result<(), libc::c_int> {
-        todo!()
+        let response = self
+            .http_server
+            .delete(self.url("files", path))
+            .send()
+            .map_err(net_err)?;
+        if response.status() == StatusCode::CONFLICT {
+            return Err(libc::ENOTEMPTY);
+        }
+        check(response).map(drop)
     }
     pub fn mkdir(&self, path: &str) -> Result<(), libc::c_int> {
-        todo!()
+        let response = self
+            .http_server
+            .post(self.url("mkdir", path))
+            .send()
+            .map_err(net_err)?;
+        check(response).map(drop)
     }
     pub fn rename(&self, from: &str, to: &str) -> Result<(), libc::c_int> {
-        todo!()
+        let response = self
+            .http_server
+            .post(format!("{}/rename", self.base_url))
+            .json(&RenameRequest { from, to })
+            .send()
+            .map_err(net_err)?;
+        check(response).map(drop)
     }
 }
 
