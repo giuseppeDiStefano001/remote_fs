@@ -1,6 +1,7 @@
 mod client;
 mod fs;
 mod inode;
+mod cache;
 
 use fuser::{Config, MountOption};
 use std::path::PathBuf;
@@ -18,10 +19,8 @@ fn main() {
     let fs = fs::RemoteFs::new(&server);
 
     let mut cfg = Config::default();
-    cfg.mount_options.extend([
-        MountOption::RO,
-        MountOption::FSName("remote-fs".to_string()),
-    ]);
+    cfg.mount_options
+        .extend([MountOption::FSName("remote-fs".to_string())]);
 
     if let Err(e) = fuser::mount(fs, &mount_point, &cfg) {
         eprintln!("Mount failed: {e}");

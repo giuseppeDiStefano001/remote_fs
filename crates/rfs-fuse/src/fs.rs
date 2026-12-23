@@ -1,8 +1,11 @@
-use crate::client::{APIClient, Entry};
+use crate::client::{cache_ttl, APIClient, Entry};
 use crate::inode::InodeTable;
 use std::ffi::OsStr;
 use std::sync::Mutex;
 use std::time::{Duration, UNIX_EPOCH};
+
+use crate::cache::TtlCache;
+use std::sync::Arc;
 
 use fuser::*;
 
@@ -10,6 +13,7 @@ const TTL: Duration = Duration::from_secs(1);
 pub struct RemoteFs {
     api: APIClient,
     inodes: Mutex<InodeTable>,
+    contents: TtlCache<Vec<u8>>,
     uid: u32,
     gid: u32,
 }
@@ -19,6 +23,7 @@ impl RemoteFs {
         Self {
             api: APIClient::new(base_url),
             inodes: Mutex::new(InodeTable::new()),
+            contents: TtlCache::new(cache_ttl()),
             uid: unsafe { libc::getuid() },
             gid: unsafe { libc::getgid() },
         }
@@ -63,6 +68,25 @@ impl RemoteFs {
             .path(ino.0)
             .map(str::to_owned)
             .ok_or(Errno::ENOENT)
+    }
+
+    fn child_path(&self, parent: INodeNo, name: &OsStr) -> Result<String, Errno> {
+        let name = name.to_str().ok_or(Errno::EINVAL)?;
+        join(&self.path_of(parent)?, name)
+    }
+
+    fn remove(&self, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        let path = match self.child_path(parent, name) {
+            Ok(p) => p,
+            Err(e) => return reply.error(e),
+        };
+        match self.api.delete(&path) {
+            Ok(()) => {
+                self.inodes.lock().unwrap().remove_path(&path);
+                reply.ok();
+            }
+            Err(e) => reply.error(Errno::from_i32(e)),
+        }
     }
 
     fn ino_of(&self, path: &str) -> INodeNo {
@@ -136,10 +160,21 @@ impl Filesystem for RemoteFs {
             Ok(p) => p,
             Err(e) => return reply.error(e),
         };
-        match self.api.read_range(&path, offset, size) {
-            Ok(data) => reply.data(&data),
-            Err(e) => reply.error(Errno::from_i32(e)),
-        }
+
+        let data: Arc<Vec<u8>> = match self.contents.get(&path) {
+            Some(d) => d,
+            None => match self.api.read_to_vec(&path) {
+                Ok(bytes) => {
+                    self.contents.set(&path, bytes.clone());
+                    Arc::new(bytes)
+                }
+                Err(e) => return reply.error(Errno::from_i32(e)),
+            },
+        };
+
+        let start = (offset as usize).min(data.len());
+        let end = start.saturating_add(size as usize).min(data.len());
+        reply.data(&data[start..end]);
     }
 
     fn readdir(
@@ -203,16 +238,58 @@ impl Filesystem for RemoteFs {
         }
     }
 
-    fn flush(&self, _req: &Request, _ino: INodeNo, _fh: FileHandle, _lo: LockOwner, reply: ReplyEmpty) {
+    fn flush(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        _fh: FileHandle,
+        _lo: LockOwner,
+        reply: ReplyEmpty,
+    ) {
         reply.ok();
     }
 
-    fn release(&self, _req: &Request, _ino: INodeNo, _fh: FileHandle, _flags: OpenFlags,
-               _lo: Option<LockOwner>, _flush: bool, reply: ReplyEmpty) {
+    fn release(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        _fh: FileHandle,
+        _flags: OpenFlags,
+        _lo: Option<LockOwner>,
+        _flush: bool,
+        reply: ReplyEmpty,
+    ) {
         reply.ok();
     }
 
+    fn mkdir(
+        &self,
+        _req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        _mode: u32,
+        _umask: u32,
+        _owner: Owner,
+        reply: ReplyEntry,
+    ) {
+        let path = match self.child_path(parent, name) {
+            Ok(p) => p,
+            Err(e) => return reply.error(e),
+        };
+        match self.api.mkdir(&path).and_then(|()| self.api.stat(&path)) {
+            Ok(entry) => {
+                let ino = self.ino_of(&path);
+                reply.entry(&TTL, &self.to_attr(ino, &entry), Generation(0));
+            }
+            Err(e) => reply.error(Errno::from_i32(e)),
+        }
+    }
 
+    fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        self.remove(parent, name, reply);
+    }
 
-
+    fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        self.remove(parent, name, reply);
+    }
 }

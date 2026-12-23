@@ -1,12 +1,20 @@
-use std::fs::{File, Metadata};
-use std::time::UNIX_EPOCH;
 use reqwest::StatusCode;
 use reqwest::blocking::{Client, Response};
 use serde::{Deserialize, Serialize};
+use std::fs::{File, Metadata};
 use std::time::Duration;
-
+use std::time::UNIX_EPOCH;
 
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(600);
+const DEFAULT_CACHE_TTL_SECS: u64 = 3;
+
+pub fn cache_ttl() -> Duration {
+    let secs = std::env::var("RFS_CACHE_TTL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_CACHE_TTL_SECS);
+    Duration::from_secs(secs)
+}
 
 #[derive(Serialize)]
 struct RenameRequest<'a> {
@@ -119,7 +127,6 @@ impl Entry {
     }
 }
 
-
 pub struct APIClient {
     base_url: String,
     http_server: Client,
@@ -185,7 +192,7 @@ impl APIClient {
         check(response)?.copy_to(out).map_err(net_err)?;
         Ok(())
     }
-    
+
     pub fn read_range(&self, path: &str, offset: u64, len: u32) -> Result<Vec<u8>, libc::c_int> {
         if len == 0 {
             return Ok(Vec::new());
@@ -210,6 +217,16 @@ impl APIClient {
         }
     }
 
+    pub fn read_to_vec(&self, path: &str) -> Result<Vec<u8>, libc::c_int> {
+        let response = self
+            .http_server
+            .get(self.url("files", path))
+            .timeout(TRANSFER_TIMEOUT)
+            .send()
+            .map_err(net_err)?;
+        Ok(check(response)?.bytes().map_err(net_err)?.to_vec())
+    }
+
     pub fn put(&self, path: &str, file: File) -> Result<(), libc::c_int> {
         let response = self
             .http_server
@@ -218,7 +235,6 @@ impl APIClient {
             .body(file)
             .send()
             .map_err(net_err)?;
-        // For PUT, 409 means the target is a directory.
         if response.status() == StatusCode::CONFLICT {
             return Err(libc::EISDIR);
         }
@@ -280,7 +296,3 @@ mod tests {
         assert_eq!(errno_of(StatusCode::INTERNAL_SERVER_ERROR), libc::EIO);
     }
 }
-
-
-
-
